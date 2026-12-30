@@ -1,8 +1,45 @@
-use std::{io::{BufRead, BufReader}, os::unix::net::UnixStream};
-
+use std::{io::{BufRead, BufReader, Read}, os::unix::net::UnixStream};
 use evdev::{EventSummary, InputEvent};
+use gtk::{ApplicationWindow, Button, prelude::*};
+use gtk::{Application, glib};
 
-pub fn parse_messages(stream: UnixStream) -> std::io::Result<()> {
+const APP_ID: &str = "org.gtk_rs.HelloWorld1";
+
+pub fn start_ui(stream: impl Read) -> std::io::Result<()> {
+    let app = Application::builder().application_id(APP_ID).build();
+    app.connect_activate(build_ui);
+    app.run();
+
+    Ok(())
+}
+fn build_ui(app: &Application) {
+    // Create a button with label and margins
+    let button = Button::builder()
+        .label("Press me!")
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+
+    // Connect to "clicked" signal of `button`
+    button.connect_clicked(|button| {
+        // Set the label to "Hello World!" after the button has been clicked on
+        button.set_label("Hello World!");
+    });
+
+    // Create a window
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .title("My GTK App")
+        .child(&button)
+        .build();
+
+    // Present window
+    window.present();
+}
+
+fn parse_messages(stream: impl Read) -> std::io::Result<()> {
     let reader = BufReader::new(stream);
     for line in reader.lines().map_while(Result::ok){
         let parts: Vec<&str> = line.split("||").collect();

@@ -1,7 +1,7 @@
-use std::{io::{ErrorKind, Write}, os::unix::net::UnixStream};
+use std::{io::{ErrorKind, Write}};
 use nix::{poll::PollTimeout, sys::epoll::{ Epoll, EpollCreateFlags, EpollEvent, EpollFlags}};
 
-pub fn run_privileged_evdev_loop(stream: &mut UnixStream) -> std::io::Result<()>{
+pub fn run_privileged_evdev_loop(mut stream: impl Write) -> std::io::Result<()>{
     let mut devices: Vec<evdev::Device> = evdev::enumerate().map(|(_,dev)|dev).collect();
     let epoll = Epoll::new(EpollCreateFlags::EPOLL_CLOEXEC)?;
 
@@ -32,6 +32,7 @@ pub fn run_privileged_evdev_loop(stream: &mut UnixStream) -> std::io::Result<()>
                                 ev.value()
                             );
                             stream.write_all(msg.as_bytes())?;
+                            stream.flush()?;
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => break,

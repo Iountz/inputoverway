@@ -1,44 +1,79 @@
 mod privileged;
 mod ui;
 
-use nix::unistd::{fork, setgid, setuid, ForkResult, Gid, Uid};
-use std::env;
-use std::os::unix::net::UnixStream;
-use std::process;
+use nix::unistd::{Gid, Uid, geteuid, getgid, getppid, getuid, setgid, setuid};
+use std::{env, fs, io};
+use std::process::{Command, Stdio};
 
 fn main() -> std::io::Result<()> {
-    let (mut parent_sock, child_sock) = UnixStream::pair()?;
+    // privileged process (ROOT)
+    if env::args().any(|a| a == "--privileged-worker") {
+        assert!(geteuid().is_root(), "Worker must run as root");
+        assert!(is_spawned_by_self(), "Unauthorized parent process");
 
-    match unsafe { fork() } {
-        Ok(ForkResult::Parent { child: _ }) => {
-            // privileged process (ROOT)
-            drop(child_sock);
-            privileged::run_privileged_evdev_loop(&mut parent_sock)?;
-        }
-        Ok(ForkResult::Child) => {
-            // unprivileged process 
-            drop(parent_sock);
-            drop_privileges();
-            ui::parse_messages(child_sock)?;
-        }
-        Err(err) => {
-            eprintln!("Fork failed: {}", err);
-            process::exit(1);
-        }
+        let _ = setgid(Gid::from_raw(0));
+        let _ = setuid(Uid::from_raw(0));
+
+        return privileged::run_privileged_evdev_loop(io::stdout().lock());
     }
-    Ok(())
+    // unprivileged process 
+    let exe = env::current_exe()?;
+    let mut worker = if geteuid().is_root() {
+        let child = Command::new(&exe)
+            .arg("--privileged-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        drop_privileges();
+        child
+    } else {
+        Command::new("pkexec")
+            .arg(&exe)
+            .arg("--privileged-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?
+    };
+    let rx = worker.stdout.take().expect("No worker stdout");
+
+    let res = ui::start_ui(rx);
+
+    let _ = worker.kill();
+    let _ = worker.wait();
+    res
 }
 fn drop_privileges() {
-    let uid: u32 = env::var("SUDO_UID")
-        .expect("No SUDO_UID")
-        .parse()
-        .expect("Invalid SUDO_UID");
+    if !getuid().is_root() {
+        // Setuid binary: drop back to real UID/GID
+        setgid(getgid()).expect("Failed to drop GID");
+        setuid(getuid()).expect("Failed to drop UID");
+    } else if let (Ok(u), Ok(g)) = (env::var("SUDO_UID"), env::var("SUDO_GID")) {
+        // Sudo: drop back to SUDO_UID/SUDO_GID
+        setgid(Gid::from_raw(g.parse().unwrap())).expect("Failed to drop GID");
+        setuid(Uid::from_raw(u.parse().unwrap())).expect("Failed to drop UID");
+    }
+}
 
-    let gid: u32 = env::var("SUDO_GID")
-        .expect("No SUDO_GID")
-        .parse()
-        .expect("Invalid SUDO_GID");
+fn is_spawned_by_self() -> bool {
+    let Ok(my_exe) = env::current_exe().and_then(fs::canonicalize) else {
+        return false;
+    };
+    let ppid = getppid().as_raw();
+    let parent_exe = fs::read_link(format!("/proc/{ppid}/exe")).ok().and_then(|p| fs::canonicalize(p).ok());
 
-    setgid(Gid::from_raw(gid)).expect("Failed to drop GID");
-    setuid(Uid::from_raw(uid)).expect("Failed to drop UID");
+    if parent_exe.as_ref() == Some(&my_exe) {
+        return true;
+    }
+
+    // If spawned via pkexec, check pkexec's parent (the 4th field in /proc/<pid>/stat)
+    if parent_exe.is_some_and(|p| p.ends_with("pkexec")) {
+        if let Ok(stat) = fs::read_to_string(format!("/proc/{ppid}/stat")) {
+            let gpid = stat.rsplit_once(')').and_then(|(_, s)| s.split_whitespace().nth(1));
+            if let Some(gpid) = gpid {
+                let gp_exe = fs::read_link(format!("/proc/{gpid}/exe")).ok().and_then(|p| fs::canonicalize(p).ok());
+                return gp_exe.as_ref() == Some(&my_exe);
+            }
+        }
+    }
+    false
 }
