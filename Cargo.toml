@@ -4,3 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+evdev = "0.13.2"
+nix = { version = "0.32", features = ["fs", "poll", "process", "user", "event"] }
