@@ -31,7 +31,11 @@ pub fn run_privileged_evdev_loop(mut stream: impl Write) -> std::io::Result<()>{
                                 ev.code(),
                                 ev.value()
                             );
-                            stream.write_all(msg.as_bytes())?;
+                            // TODO: better error-checking overall? 
+                            // maybe will rework this a little while not changing much..
+                            if stream.write_all(msg.as_bytes()).is_err(){
+                                return Ok(());
+                            }
                             stream.flush()?;
                         }
                     }

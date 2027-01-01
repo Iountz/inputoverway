@@ -13,6 +13,15 @@ fn main() -> std::io::Result<()> {
 
         let _ = setgid(Gid::from_raw(0));
         let _ = setuid(Uid::from_raw(0));
+        // watcher that closes the evdev reader whenever the ui closes stdin
+        // currenly this is the only thing that closes the root app even tho it should be more of a fallback...
+        // TODO: implement this better, probably by passing worker instead of the stdin to the ui and doing stuff with that
+        std::thread::spawn(|| {
+            use std::io::Read;
+            let mut buf = [0u8; 1];
+            let _ = io::stdin().read(&mut buf);
+            std::process::exit(0);
+        });
 
         return privileged::run_privileged_evdev_loop(io::stdout().lock());
     }
@@ -37,9 +46,6 @@ fn main() -> std::io::Result<()> {
     let rx = worker.stdout.take().expect("No worker stdout");
 
     let res = ui::start_ui(rx);
-
-    let _ = worker.kill();
-    let _ = worker.wait();
     res
 }
 fn drop_privileges() {
